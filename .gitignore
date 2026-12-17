@@ -1,0 +1,12 @@
+# 本地环境与大体积文件，不纳入版本控制
+.venv/
+outputs/
+lerobot/
+.claude/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 系统文件
+.DS_Store

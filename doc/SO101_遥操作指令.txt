@@ -1,0 +1,214 @@
+第二轮 V2 独立录制（2026-12-14）
+
+先按下方 USB 检查核实主从串口和腕相机已接入 WSL，顶视相机保留在 Windows。
+固定机械臂、双相机、白盒和玩偶起点，保持同一任务描述。先仅运行只读检查。
+
+cd /home/gxay/LeRobot
+.venv/bin/python scripts/so101_v2_preflight.py
+
+报告和两路图片保存到 outputs/preview/v2_preflight_*。前五轴单位为度，第六轴为开度点数。
+肩肘余量不足 3° 时发出起点提示，这是采集质量提醒，不能证明安全。选择能稳定复现、远离端点的起点。
+核对两臂姿态接近、底座固定且运动范围清空，操作员在场准备遥操作后再运行以下命令。
+record 会复查后直接开始遥操作，提示不会暂停。STOP_ACT 只锁自主部署，不能阻止遥操作。
+命令自动管理顶视桥和 Rerun，终端会打印网页地址。无需另开服务。
+
+.venv/bin/python scripts/so101_v2.py record --count 5
+
+首次新建 outputs/so101/pick_place_v2，以后每次追加指定条数。完成抓起、搬运、入盒、松爪、撤离后按 n。
+复位提示出现后将场景复原，再按 n。失败按 r 重录，q 退出后检查最后一条。终端保持焦点。
+录制完成后运行以下命令核对数据。统计通过后仍须逐条复核双路视频和实际抓放结果。
+
+.venv/bin/python scripts/so101_v2.py check
+
+以下保留第一轮指令，勿将旧数据集续录命令用于 V2。
+
+SO-101 遥操作指令
+
+本项目的指令使用固定串口、校准 ID 和双相机配置。动作限幅、运行时长和控制帧率沿用 LeRobot 默认值，除非另有指定。需要停止遥操作时按 Ctrl+C。
+
+WSL 设备检查（重启、重新插拔或串口报 No such file or directory 时）
+
+在 WSL 终端执行以下命令，核对当前 BUSID 和状态。
+
+usbipd.exe list
+
+只对状态为 Shared 且编号与下列记录一致的设备执行对应命令。已显示 Attached 的跳过。
+若换过 USB 插口，按当前列表更新 BUSID。环境相机 Web Camera（32e6:9228）留在 Windows。
+
+主臂 COM7
+usbipd.exe attach --wsl --busid 5-2
+从臂 COM6
+usbipd.exe attach --wsl --busid 5-3
+腕部相机 2M（1bcf:2281）
+usbipd.exe attach --wsl --busid 5-1
+
+确认两条串口路径和腕部相机 video-index0 已出现。
+ls -l /dev/serial/by-id/ /dev/v4l/by-id/
+
+基础遥操作
+
+在 WSL 终端执行。
+
+cd /home/gxay/LeRobot
+
+.venv/bin/lerobot-teleoperate \
+  --robot.type=so101_follower \
+  --robot.port=/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E113373-if00 \
+  --robot.id=so101_follower \
+  --teleop.type=so101_leader \
+  --teleop.port=/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B79016853-if00 \
+  --teleop.id=so101_leader
+
+双相机预览遥操作
+
+在第一个 WSL 终端启动环境相机桥接，保持运行。启动日志应显示选中了 Web Camera (32e6:9228)。
+cd /home/gxay/LeRobot
+.venv/bin/python scripts/so101_windows_top_camera.py
+
+在第二个 WSL 终端启动 Rerun 网页服务，保持运行。
+cd /home/gxay/LeRobot
+.venv/bin/rerun --serve-web --bind 127.0.0.1 --port 9876 --web-viewer-port 9090 --renderer webgl
+
+桥接和 Rerun 都会一直占用各自的终端。先在 Windows 浏览器确认下面的地址能打开，再启动遥操作。网页会显示 top、wrist 两路画面和关节数据。
+http://127.0.0.1:9090/?url=rerun%2Bhttp%3A%2F%2F127.0.0.1%3A9876%2Fproxy
+
+在第三个 WSL 终端运行遥操作，把数据送给网页服务。
+cd /home/gxay/LeRobot
+
+.venv/bin/lerobot-teleoperate \
+  --robot.type=so101_follower \
+  --robot.port=/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E113373-if00 \
+  --robot.id=so101_follower \
+  --robot.cameras='{top: {type: zmq, server_address: "127.0.0.1", port: 5555, camera_name: top, width: 640, height: 480, fps: 30, timeout_ms: 500}, wrist: {type: opencv, index_or_path: "/dev/v4l/by-id/usb-XHH-260128-A_2M-video-index0", width: 640, height: 480, fps: 30, fourcc: MJPG}}' \
+  --teleop.type=so101_leader \
+  --teleop.port=/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B79016853-if00 \
+  --teleop.id=so101_leader \
+  --display_data=true \
+  --display_ip=127.0.0.1 \
+  --display_port=9876
+
+第二轮采集（已有 20 条，分组追加到 50 条）
+
+已将首轮 20 条复制到 outputs/so101/pick_place_50。续录脚本只写入该副本，保留首轮数据和模型。
+先按上文启动终端一的相机桥接、终端二的 Rerun 服务。第三个终端直接运行以下分组指令。
+若已在运行 lerobot-teleoperate，先按 Ctrl+C 停止。录制程序自带遥操作功能。
+
+以原来玩偶底座中心为原点，按 top 画面标出左、右、前（朝白盒方向）三个点。
+每个点离原点约 3～5 cm。保持玩偶朝向、相机、白盒和机械臂起始姿态一致。
+逐组执行，每组退出后再换点。每次均相对原点摆放，位置偏移不累加。
+
+查看进度（不启动录制）
+
+cd /home/gxay/LeRobot
+bash scripts/so101_record_50.sh
+
+第一组，原点左侧，编号 20～29
+
+cd /home/gxay/LeRobot
+bash scripts/so101_record_50.sh left
+
+第二组，原点右侧，编号 30～39
+
+cd /home/gxay/LeRobot
+bash scripts/so101_record_50.sh right
+
+第三组，原点前方，编号 40～49
+
+cd /home/gxay/LeRobot
+bash scripts/so101_record_50.sh front
+
+每条操作
+  1. 看到 Recording episode 加编号后直接开始。抓起玩偶，放进白盒，松开夹爪并撤离，按 n。
+  2. 看到 Reset the environment 后让机械臂复位，再把玩偶摆回本组标记点。手离开后按 n。
+  3. 抓放失败时按 r，复位后按 n 重录，确认编号没有跳过。
+  4. 每组最后一次成功后只按一次 n，等程序退出。录制和复位默认各限 60 秒。
+
+若中断，先用不带参数的命令检查已保存条数，回看最后一条。确认完整后重跑本组命令，只补足到本组上限。
+脚本按磁盘中已保存的条数计算进度，不判断抓放质量。发现残缺片段应先记下编号，暂停续录并检查。
+
+回看新增示范（把 20 改成要检查的编号）
+
+cd /home/gxay/LeRobot
+.venv/bin/lerobot-dataset-viz --repo-id local/pick_place_50 \
+  --root "$PWD/outputs/so101/pick_place_50" \
+  --episode-index 20 --save 1 --output-dir "$PWD/outputs/so101"
+
+以下为首轮新建数据集的步骤，续录 50 条时跳过此节。
+
+首批真机示范录制（新建 5 条）
+
+在第三个终端按 Ctrl+C 停止遥操作。保留前两个终端的相机桥接和 Rerun 服务。
+摆好玩偶和白色盒子，让机械臂回到起始姿态。保持录制终端有焦点，看到 Recording episode 0 后开始操作。
+默认以 30 FPS 录制，每条最多 60 秒，复位最多 60 秒。到时会自动进入下一阶段。
+
+  → 或 n    成功放下玩偶并撤离后，结束本条。看到 Reset the environment 后复位，再按一次开始下一条。
+  ← 或 r    放弃本条，复位后按 n，等待同一编号重新开始录制。
+  Esc 或 q  提前结束整个会话。当前片段可能被保存，退出后请检查最后一条。
+
+程序在复位结束后保存上一条，最后一条跳过复位。等命令退出再回看。
+以下命令只保存到本地。目录名已包含时间戳，no_stamp 避免 LeRobot 再加一次。
+
+cd /home/gxay/LeRobot
+trial="pick_place_pilot_$(date +%Y%m%d_%H%M%S)"
+dataset_root="$PWD/outputs/so101/$trial"
+mkdir -p "$PWD/outputs/so101"
+echo "$dataset_root"
+
+.venv/bin/lerobot-record \
+  --robot.type=so101_follower \
+  --robot.port=/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B8E113373-if00 \
+  --robot.id=so101_follower \
+  --robot.cameras='{top: {type: zmq, server_address: "127.0.0.1", port: 5555, camera_name: top, width: 640, height: 480, fps: 30, timeout_ms: 500}, wrist: {type: opencv, index_or_path: "/dev/v4l/by-id/usb-XHH-260128-A_2M-video-index0", width: 640, height: 480, fps: 30, fourcc: MJPG}}' \
+  --teleop.type=so101_leader \
+  --teleop.port=/dev/serial/by-id/usb-1a86_USB_Single_Serial_5B79016853-if00 \
+  --teleop.id=so101_leader \
+  --display_data=true \
+  --display_ip=127.0.0.1 \
+  --display_port=9876 \
+  --play_sounds=false \
+  --dataset.repo_id="local/$trial" \
+  --dataset.root="$dataset_root" \
+  --dataset.no_stamp=true \
+  --dataset.push_to_hub=false \
+  --dataset.num_episodes=5 \
+  --dataset.single_task='Pick up the toy and place it in the white box.' \
+  --dataset.streaming_encoding=true \
+  --dataset.encoder_threads=2
+
+默认直接显示原始日志。若需留档，在录制命令最后一行的 2 后面加上以下内容（前面留一个空格）。
+  2>&1 | tee -a "$dataset_root.record.log"
+
+回看本地示范（不驱动机械臂）
+
+录制完成后，在同一终端运行下面的命令。编号从 0 开始，首批 5 条对应 0 到 4。
+把导出的 .rrd 文件拖入前面打开的 Rerun 网页，检查双路画面、动作、关节状态和任务描述。
+
+.venv/bin/lerobot-dataset-viz \
+  --repo-id "local/$trial" \
+  --root "$dataset_root" \
+  --episode-index 0 \
+  --save 1 \
+  --output-dir "$dataset_root"
+
+换终端后选择已有数据集
+
+先执行下面的命令，输入要回看或续录的完整目录名（含时间戳）。确认显示的路径正确后再继续。
+
+cd /home/gxay/LeRobot
+ls -1d outputs/so101/*/
+read -r -p "数据集目录名（不含路径）: " trial
+dataset_root="$PWD/outputs/so101/$trial"
+ls "$dataset_root/meta/info.json"
+
+续录到同一数据集（可选）
+
+沿用已有的 trial 和 dataset_root，跳过新建目录和生成时间戳的步骤。
+只复制从 .venv/bin/lerobot-record 开始的命令，将其中的 --dataset.num_episodes=5 这一行替换为下面两行。
+例如已有 5 条，目标为 20 条，就追加 15 条。相机名称、分辨率、帧率和任务描述保持一致。
+
+  --resume=true \
+  --dataset.num_episodes=15 \
+
+官方参考
+https://huggingface.co/docs/lerobot/main/en/so101
+https://huggingface.co/docs/lerobot/main/en/il_robots

@@ -1,0 +1,298 @@
+第二轮 V2 相对动作 ACT（已训练至 7500 步）
+
+V2 已录制并检查 20 条。验证集为 4、9、14、19 号，归一化统计只使用另外 16 条训练轨迹。
+训练副本 pick_place_v2_relative_20_5000 已使用。训练不需要机械臂。以下保留从头训练到 5000 步的原命令，现有输出已保存。
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/lerobot-train \
+  --dataset.repo_id=local/pick_place_v2_relative_20_5000 \
+  --dataset.root="$PWD/outputs/so101/pick_place_v2_relative_20_5000" \
+  --dataset.episodes='[0,1,2,3,5,6,7,8,10,11,12,13,15,16,17,18,4,9,14,19]' \
+  --dataset.eval_split=0.2 \
+  --dataset.video_backend=torchcodec \
+  --policy.type=act \
+  --policy.use_relative_actions=true \
+  --policy.chunk_size=100 \
+  --policy.device=cuda \
+  --policy.push_to_hub=false \
+  --output_dir="$PWD/outputs/train/so101_act_v2_20_5000" \
+  --job_name=so101_act_v2_20_5000 \
+  --batch_size=4 \
+  --num_workers=2 \
+  --steps=5000 \
+  --log_freq=50 \
+  --eval_steps=1250 \
+  --save_freq=2500 \
+  --trackio.enable=false
+
+验证时优先对照未改写的策略预测、示范动作和校准范围。
+以下为第一轮历史指令，旧 ACT 仅保留相对版 011250 推理模型，原多检查点和续训命令已不适用。
+
+            SO-101 | ACT 绝对动作与相对动作对照（50 条示范）
+
+本次已完成训练和离线复查。结果见同目录 SO101_ACT动作表示对比.md。
+第 11250 步模型已做 5 秒静态只读预览，第四节保留复查命令。结果和后续进展见 SO101_项目面试档案.md。
+
+一、复查同一组验证数据（不连接机械臂和相机）
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_compare_act.py
+
+该命令使用两版第 12500 步的预测缓存，重新计算误差和越界数。结果保存在
+outputs/train/so101_act_50_relative/comparison_012500.json 和 replay_012500.json。
+absolute 代表原 ACT，relative 代表相对动作 ACT。两版都还原成从臂绝对目标后再比较。
+start 只看 10 条示范的首帧，first_second 看每条前 30 帧，step1 看每帧重新预测后的第一个动作。
+chunk 看动作块中所有未填充的目标，queue100 每 100 帧重新预测一次，到示范末尾截断。
+前五轴以度为单位，夹爪单独按 0～100 计。越界按原始预测统计。录制回放无法验证闭环抓放成功率。
+
+二、需要重建预测缓存时（使用 GPU，训练完成后执行）
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_predictions.py --relative
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_check_act_starts.py --relative
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_compare_act.py
+
+第一条 Python 命令重建 3081 帧预测，第二条复查相对动作各检查点的 10 个起点。
+如需重建原绝对动作预测，另外执行 HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_predictions.py。
+两版数据、检查点和预测缓存分开存放。模型权重、验证数据或处理器变动后须重建对应缓存。
+
+可选，同时复查后五个相对动作检查点。下面两条命令按步数单独保存预测和回放结果。
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_predictions.py --relative --steps 7500 8750 10000 11250 12500
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_replay.py --relative --steps 7500 8750 10000 11250 12500
+
+三、相对动作实验复现（已有模型无需重训）
+
+本地 LeRobot v0.7.0-66-g56d1c5b18 的 ACT 增加了默认关闭的 use_relative_actions 选项。
+需保留 lerobot/src/lerobot/policies/act/ 下对 configuration_act.py 和 processor_act.py 的修改。
+每个 100 步动作块共用预测时刻的从臂实测位置。五轴训练目标为示范目标减该位置，推理时加回，夹爪始终使用绝对开度。
+原始记录与初始姿态不变。40 条训练示范用于计算归一化参数，保留 10 条验证示范。不同表示的归一化损失不能直接比较。
+脚本使用官方 lerobot-train，默认种子 1000、batch_size 4、12500 步，每 1250 步保存并验证。沿用原实验的训练条件。
+第一次运行需要绝对动作实验的配置文件、pick_place_50_act 数据副本及本机已缓存的 ResNet-18 权重。
+
+cd /home/gxay/LeRobot
+bash scripts/so101_train_relative.sh
+
+仅在训练中断且已保存检查点时续训
+
+cd /home/gxay/LeRobot
+bash scripts/so101_train_relative.sh resume
+
+查看训练进度和验证记录
+
+cd /home/gxay/LeRobot
+tail -c 300 outputs/train/so101_act_50_relative.log
+grep -oE 'step [0-9]+: eval_loss=[0-9.]+' outputs/train/so101_act_50_relative.log
+
+四、可选的相对动作模型只读预览（需要从臂和双相机，准备步骤见下文第二轮第五节）
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_preview.py --relative --step 11250 --seconds 5
+
+保持原来的静止起点。程序仅读取位置并显示还原后的目标，不发送动作，不改变扭矩。
+日志保存在 outputs/preview/act_relative_011250_*.csv。省略 --step 时使用第 12500 步，省略 --relative 时预览原绝对动作模型。
+重点看 shoulder_lift、elbow_flex 和 gripper 的 margin。负值表示预测超出从臂校准范围。
+
+
+            SO-101 | ACT 第二轮训练（50 条示范）
+
+一、第二轮首次训练（在 WSL 复制这两行）
+
+cd /home/gxay/LeRobot
+bash scripts/so101_train_act50.sh
+
+脚本调用官方 lerobot-train，使用 CUDA，batch_size=4，共 12500 步。每 50 步打印训练指标，每 1250 步验证并保存一次。
+按训练帧数折算，首轮 5000 步约为 3.84 轮，第二轮 12500 步约为 3.92 轮。
+保留第 2500、5000 步，便于与首轮比较。共保存 10 个检查点，按首轮大小估算共约 5.8 GiB。
+训练结束后按验证结果挑选检查点，同时检查新起点和原点的误差。
+从头训练，沿用默认 ResNet-18 预训练权重。首轮模型保持原样。训练时可以停止相机桥接和 Rerun。
+训练日志在 outputs/train/so101_act_50.log，模型在 outputs/train/so101_act_50/checkpoints/。
+
+原始数据在 outputs/so101/pick_place_50。已运行 scripts/so101_prepare_act50.py 创建独立副本 pick_place_50_act，无需重复运行。
+40 条训练示范共 12749 帧。10 条验证示范共 3081 帧，编号 4、9、14、19、24、29、34、39、44、49。
+副本包含全部 50 条，归一化统计只使用这 40 条训练数据。请勿向训练副本续录。
+
+二、第二轮续训（仅当中断且有检查点时执行）
+
+cd /home/gxay/LeRobot
+.venv/bin/lerobot-train \
+  --config_path="$PWD/outputs/train/so101_act_50/checkpoints/last/pretrained_model/train_config.json" \
+  --resume=true 2>&1 | tee -a outputs/train/so101_act_50.log
+
+三、第二轮离线验证（训练完成后）
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_check_act.py --size 50
+
+输出 outputs/train/so101_act_50/offline_check.json。比较两轮时看相同 4 条原点示范的物理单位误差 common_first_mae。
+新增 6 条验证示范用 new_first_mae 评估。首轮第 2500 步模型在同一组 10 条上的对照结果保存在 outputs/train/so101_act_20/baseline_on_50.json，可用 HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_check_act.py --baseline 重算。
+两轮归一化尺度和验证集不同，不能直接比较整体归一化误差。
+
+仅复查第 2500、5000、12500 步时可运行以下命令。它会单独保存结果，不会覆盖全部检查点的报告。
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_check_act.py --size 50 --steps 2500 5000 12500
+
+报告文件为 outputs/train/so101_act_50/offline_check_2500_5000_12500.json。
+episode_first_mae 按示范编号列出每帧预测的第一个动作与示范动作的平均绝对误差。前五项单位为度，末项为夹爪开度。
+复查使用录制时的画面与关节状态，不能据此推算自主抓放成功率。
+
+四、动作输出离线复查（第二轮第 12500 步）
+
+已保存 3081 帧的预测结果。直接执行下面两行即可复查，无需开启相机、Rerun 或机械臂。
+
+cd /home/gxay/LeRobot
+.venv/bin/python scripts/so101_act_replay.py
+
+结果写入 outputs/train/so101_act_50/replay_012500.json。若预测文件缺失或模型已替换，可先用 GPU 重新生成预测文件。
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_predictions.py
+
+回放以每条示范的首帧为起点，分别每 1、5、10、100 帧重新预测。ensemble 用 LeRobot 的时间集成，系数为 0.01。
+raw 为限幅前的误差。stopped 列出每条中断示范首次出现约束冲突的帧号与关节，帧编号从 0 开始。
+离线检查将从臂校准行程与训练动作范围取交集，偏差和步长沿用第 99.5 百分位。校准范围和统计阈值都不能单独用作真机执行依据。
+outside_calibration 统计原始预测越界，any_joint 只算五轴，any_channel 含夹爪。first_frames 单独核对验证示范的首帧。
+
+检查第二轮全部模型在相同 10 条示范首帧的表现（可选，离线，不连接硬件）
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_check_act_starts.py
+
+输出 outputs/train/so101_act_50/starts.json。每个检查点的 any_joint 代表 10 条首帧中至少有一关节越界的条数。
+回放每帧读取录制状态，未模拟闭环运动。以上命令不会下发动作，也未修改模型配置。
+
+五、实时只读预览（第 12500 步模型）
+
+先停止遥操作、录制或其他占用从臂和腕部相机的程序。需要从臂和腕部相机接入 WSL，环境相机留在 Windows。
+主臂不参与。若重启后找不到设备，按 SO101_遥操作指令.txt 核对 USB 编号，只附加从臂和腕部相机。
+程序不改变扭矩，机械臂应已静止且有支撑。预览时无需移动机械臂。
+
+在 WSL 复制以下两行。默认 30 秒，按 Ctrl+C 可提前结束。
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_preview.py --seconds 30
+
+若本机 5555 端口空闲，程序自动启动 Windows 环境相机桥接，并在退出时关闭自己启动的桥接。
+若桥接已运行，程序复用它并在退出后保留。相机启动时可能出现一次等待首帧的超时提示。
+终端 measured 为实测位置，predicted 为当前画面预测的第一个动作，delta 为预测减实测，不是跟踪误差。
+margin 为原始预测距最近校准端点的余量，前五轴单位为度，夹爪使用 0～100 标度。负值表示预测超出从臂校准范围。
+“超出示范范围”仅表示不在训练数据的取值区间内。原始预测不裁剪、不下发。即使静态预览中余量全为正，也不代表运动过程已经验证。
+首帧复查发现第 12500 步模型在 10 条示范的起点均有肩部越界。当前仅做只读验证，不通过扩大舵机行程来容纳预测。
+每次运行保存独立的 outputs/preview/act_012500_*.csv，包含时间、推理耗时、位置、预测和差值，不保存画面。
+
+可选双相机画面和曲线预览
+按遥操作指令启动本机 Rerun 网页服务，打开对应网页。用下面的命令代替上面的终端预览，不要同时启动两个预览。
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_act_preview.py --seconds 30 --rerun
+
+Rerun 中 observation 为双路画面及实测关节，action 为未执行的预测。
+
+------------------------------------------------------------
+
+SO-101 | ACT 首轮训练（20 条示范）
+
+在 WSL 的 Bash 终端执行。只读取本地数据，不需要连接机械臂、启动相机或 Rerun。
+本次沿用 BC 的划分。episodes 列表的最后四条 4、9、14、19 用于验证，其余 16 条用于训练。
+训练步数、批量和保存频率是为本机首轮实验选择的起点。保留 ACT 默认的 100 步动作块和 ResNet-18。
+只运行一次下方新训练命令。若输出目录已经存在，先检查是否需要续训。
+
+一、新训练（从 cd 到最后一行整段复制）
+
+cd /home/gxay/LeRobot
+.venv/bin/lerobot-train \
+  --dataset.repo_id=local/pick_place_pilot_20261212_144411 \
+  --dataset.root="$PWD/outputs/so101/pick_place_pilot_20261212_144411" \
+  --dataset.episodes='[0,1,2,3,5,6,7,8,10,11,12,13,15,16,17,18,4,9,14,19]' \
+  --dataset.eval_split=0.2 \
+  --dataset.video_backend=torchcodec \
+  --policy.type=act \
+  --policy.device=cuda \
+  --policy.push_to_hub=false \
+  --output_dir="$PWD/outputs/train/so101_act_20" \
+  --job_name=so101_act_20 \
+  --batch_size=4 \
+  --num_workers=2 \
+  --steps=5000 \
+  --log_freq=50 \
+  --eval_steps=500 \
+  --save_freq=500 \
+  --trackio.enable=false
+
+二、查看进度
+
+每 50 步打印训练指标，每 500 步验证并保存一次。验证时可能需要等待。
+另开 WSL 终端查看显存和已保存的检查点。
+
+cd /home/gxay/LeRobot
+nvidia-smi
+ls -lh outputs/train/so101_act_20/checkpoints/
+
+三、中断后续训（已成功保存过检查点时使用）
+
+cd /home/gxay/LeRobot
+.venv/bin/lerobot-train \
+  --config_path="$PWD/outputs/train/so101_act_20/checkpoints/last/pretrained_model/train_config.json" \
+  --resume=true
+
+四、训练结束
+
+最新模型在 outputs/train/so101_act_20/checkpoints/last/pretrained_model/。
+last 指向最后保存的模型。比较各次验证损失后再选择检查点，离线验证后再考虑真机测试。
+ACT 和自定义 BC 的损失定义不同，不能直接比较两个损失数值。
+若首次训练在保存前显存不足，将 batch_size 改为 2，并换一个新的 output_dir。不要删除已有训练结果。
+
+本地参考文件 lerobot/docs/source/il_robots.mdx
+
+五、离线对比已保存的检查点（本次 20 条实验，使用 CUDA）
+
+cd /home/gxay/LeRobot
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_check_act.py
+
+程序对第 4、9、14、19 条示范逐帧推理，不连接硬件。每行显示步数和归一化动作块平均绝对误差，越低越好。
+结果写入 outputs/train/so101_act_20/offline_check.json。重复运行会更新报告，保留原始检查点。
+best 按有效的未来动作计算，忽略跨越示范结尾的填充。first_mae 仅看每个动作块的第一个动作。
+前五个数按关节角度（度）计，最后一个数是夹爪开度（0 至 100 标度）。
+这次模型的归一化统计包含验证集。使用本结果筛选模型，另采独立数据评估泛化能力。
+
+五、ACT 011250 实机部署与复查（固定玩偶、白盒、双相机）
+
+2026-12-13 21:08 张爪复测出现外部位移和通信超时，实机暂停。以下实机命令仅保留实验记录。
+outputs/preview/STOP_ACT 存在时部署入口在连接前退出。不要绕过。其他独立脚本不受此文件保护。
+离线检查可运行 .venv/bin/python scripts/so101_board_check.py outputs/preview/deploy*210738*.json
+
+从目录 /home/gxay/LeRobot 执行。模型及数据缓存放在 outputs/train/so101_act_50_relative。
+离线检查原始示范、验证集滚动预测和单测，不连接电机。
+
+.venv/bin/python scripts/so101_grasp_audit.py
+.venv/bin/python scripts/so101_rolling.py
+.venv/bin/python -m unittest discover -s scripts -p 'test_so101*.py'
+
+设备须按 doc/SO101_遥操作指令.txt 识别。只附加从臂 5B8E113373 和腕相机 1bcf:2281，
+环境相机 32e6:9228 保持在 Windows 上。BUSID 会变化，以 usbipd.exe state 为准。
+以下两条只读。前者独立核对串口状态，后者运行双相机和 GPU 预测预览。
+
+.venv/bin/python scripts/so101_passive_snapshot.py
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_deploy.py
+
+带电实验必须现场值守，底座固定、运动区无人员及障碍，确保能立即断电。
+启动会用当前位置覆盖旧目标，写目标本身就可能使能电机。按 Ctrl+C 或在另一个
+终端执行 touch outputs/preview/STOP_ACT 请求程序停止并卸力。紧急情况直接断电。
+卸力时机械臂可能下沉。停止文件存在就不会启动，排查现场并确认恢复后再移走。
+发生故障先核对六轴扭矩，不要直接重复上一条运动命令。
+
+只有加 --execute 才写目标。按阶段选择一次运行，程序不会自动循环。
+probe 是小范围往返，handoff 是接管，extend 是伸展，hover 是张爪悬停，
+align 是张爪对准，task 是单轮混合控制抓放实验。环境变化后先复查场景和对准，
+禁止把新的照片直接替换为通过依据。模板、姿态范围和绿色装饰识别仅适用于当前桌面。
+
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_deploy.py --stage align --execute
+HF_HUB_OFFLINE=1 .venv/bin/python scripts/so101_deploy.py --stage task --execute
+
+ACT 负责起步、接近，后段有视觉校正、关节限幅和分阶段闭合、搬运逻辑。
+实测结果以 doc/SO101_项目面试档案.md 为准。returned 只表示回程达标。
+用以下命令核对日志，再看同名前缀的双视角照片确认实际抓放结果。
+
+.venv/bin/python scripts/so101_deploy_audit.py outputs/preview/deploy_*.json

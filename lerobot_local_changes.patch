@@ -1,0 +1,169 @@
+diff --git a/src/lerobot/policies/act/configuration_act.py b/src/lerobot/policies/act/configuration_act.py
+index 8f485b542..4bd815daa 100644
+--- a/src/lerobot/policies/act/configuration_act.py
++++ b/src/lerobot/policies/act/configuration_act.py
+@@ -47,6 +47,10 @@ class ACTConfig(PreTrainedConfig):
+             This should be no greater than the chunk size. For example, if the chunk size size 100, you may
+             set this to 50. This would mean that the model predicts 100 steps worth of actions, runs 50 in the
+             environment, and throws the other 50 out.
++        use_relative_actions: Predict offsets from the observed state at the start of each chunk.
++            Requires matching state and action joint order and precomputed relative action statistics.
++        relative_exclude_joints: Joints that retain absolute targets when relative actions are enabled.
++        action_feature_names: Ordered joint names supplied by the dataset during policy construction.
+         input_features: A dictionary defining the PolicyFeature of the input data for the policy. The key represents
+             the input data name, and the value is PolicyFeature, which consists of FeatureType and shape attributes.
+         output_features: A dictionary defining the PolicyFeature of the output data for the policy. The key represents
+@@ -84,6 +88,9 @@ class ACTConfig(PreTrainedConfig):
+     n_obs_steps: int = 1
+     chunk_size: int = 100
+     n_action_steps: int = 100
++    use_relative_actions: bool = False
++    relative_exclude_joints: list[str] = field(default_factory=lambda: ["gripper"])
++    action_feature_names: list[str] | None = None
+ 
+     normalization_mapping: dict[str, NormalizationMode] = field(
+         default_factory=lambda: {
+@@ -130,6 +137,8 @@ class ACTConfig(PreTrainedConfig):
+ 
+     def __post_init__(self):
+         super().__post_init__()
++        if self.use_relative_actions and self.temporal_ensemble_coeff is not None:
++            raise ValueError("ACT cannot ensemble relative predictions from different anchor states.")
+ 
+         """Input validation (not exhaustive)."""
+         if not self.vision_backbone.startswith("resnet"):
+diff --git a/src/lerobot/policies/act/processor_act.py b/src/lerobot/policies/act/processor_act.py
+index d3109aeb3..2feb9e001 100644
+--- a/src/lerobot/policies/act/processor_act.py
++++ b/src/lerobot/policies/act/processor_act.py
+@@ -18,10 +18,15 @@ from typing import Any
+ import torch
+ 
+ from lerobot.processor import (
++    AbsoluteActionsProcessorStep,
+     PolicyAction,
+     PolicyProcessorPipeline,
++    RelativeActionsProcessorStep,
++    make_default_policy_processor_steps,
+     make_default_pre_post_processors,
++    make_policy_processor_pipelines,
+ )
++from lerobot.utils.constants import ACTION, OBS_STATE
+ 
+ from .configuration_act import ACTConfig
+ 
+@@ -47,4 +52,21 @@ def make_act_pre_post_processors(
+         tuple[PolicyProcessorPipeline[dict[str, Any], dict[str, Any]], PolicyProcessorPipeline[PolicyAction, PolicyAction]]: A tuple containing the
+         pre-processor pipeline and the post-processor pipeline.
+     """
+-    return make_default_pre_post_processors(config, dataset_stats, normalizer_device=config.device)
++    if not config.use_relative_actions:
++        return make_default_pre_post_processors(config, dataset_stats, normalizer_device=config.device)
++
++    state = (config.input_features or {}).get(OBS_STATE)
++    action = (config.output_features or {}).get(ACTION)
++    if state is None or action is None or state.shape != action.shape:
++        raise ValueError("Relative ACT requires aligned observation.state and action features.")
++    if not config.action_feature_names or len(config.action_feature_names) != action.shape[-1]:
++        raise ValueError("Relative ACT requires one joint name per action dimension.")
++    relative = RelativeActionsProcessorStep(
++        enabled=True, exclude_joints=config.relative_exclude_joints, action_names=config.action_feature_names
++    )
++    absolute = AbsoluteActionsProcessorStep(enabled=True, relative_step=relative)
++    steps = make_default_policy_processor_steps(config, dataset_stats, normalizer_device=config.device)
++    return make_policy_processor_pipelines(
++        input_steps=[steps.rename_observations, steps.add_batch_dim, steps.to_device, relative, steps.normalize],
++        output_steps=[steps.unnormalize, absolute, steps.to_cpu],
++    )
+diff --git a/src/lerobot/scripts/lerobot_record.py b/src/lerobot/scripts/lerobot_record.py
+index 0b140135e..17382e043 100644
+--- a/src/lerobot/scripts/lerobot_record.py
++++ b/src/lerobot/scripts/lerobot_record.py
+@@ -195,6 +195,8 @@ class RecordConfig:
+     play_sounds: bool = True
+     # Resume recording on an existing dataset.
+     resume: bool = False
++    # Save an operator-confirmed episode if the following unrecorded reset times out.
++    save_on_reset_timeout: bool = False
+ 
+     def __post_init__(self):
+         if self.teleop is None:
+@@ -253,8 +255,8 @@ def record_loop(
+     display_mode: str = "rerun",
+     display_compressed_images: bool = False,
+     timer: CycleTimer | None = None,
+-) -> None:
+-    """Drive the robot from the teleoperator at *fps*, optionally recording each frame.
++) -> bool:
++    """Drive the robot from the teleoperator at *fps* and report an explicit next command.
+ 
+     *timer* lets a caller that runs several phases — :func:`record` records one episode
+     per call, with an unrecorded reset phase in between — keep one
+@@ -279,7 +281,7 @@ def record_loop(
+         # be timed as one.
+         if events["exit_early"]:
+             events["exit_early"] = False
+-            break
++            return not (events["rerecord_episode"] or events["stop_recording"])
+ 
+         timer.tick()
+ 
+@@ -355,6 +357,8 @@ def record_loop(
+ 
+         timestamp = time.perf_counter() - start_episode_t
+ 
++    return False
++
+ 
+ @parser.wrap()
+ def record(
+@@ -489,7 +493,7 @@ def record(
+                 episode_index = dataset.num_episodes
+                 start_episode(robot)
+                 log_say(f"Recording episode {episode_index}", cfg.play_sounds)
+-                record_loop(
++                confirmed = record_loop(
+                     robot=robot,
+                     events=events,
+                     fps=cfg.dataset.fps,
+@@ -513,20 +517,26 @@ def record(
+                 ):
+                     log_say("Reset the environment", cfg.play_sounds)
+ 
+-                    record_loop(
+-                        robot=robot,
+-                        events=events,
+-                        fps=cfg.dataset.fps,
+-                        teleop_action_processor=teleop_action_processor,
+-                        robot_action_processor=robot_action_processor,
+-                        robot_observation_processor=robot_observation_processor,
+-                        teleop=teleop,
+-                        control_time_s=cfg.dataset.reset_time_s,
+-                        single_task=cfg.dataset.single_task,
+-                        display_data=cfg.display_data,
+-                        display_mode=cfg.display_mode,
+-                        display_compressed_images=display_compressed_images,
+-                    )
++                    try:
++                        record_loop(
++                            robot=robot,
++                            events=events,
++                            fps=cfg.dataset.fps,
++                            teleop_action_processor=teleop_action_processor,
++                            robot_action_processor=robot_action_processor,
++                            robot_observation_processor=robot_observation_processor,
++                            teleop=teleop,
++                            control_time_s=cfg.dataset.reset_time_s,
++                            single_task=cfg.dataset.single_task,
++                            display_data=cfg.display_data,
++                            display_mode=cfg.display_mode,
++                            display_compressed_images=display_compressed_images,
++                        )
++                    except TimeoutError:
++                        if cfg.save_on_reset_timeout and confirmed and not events["rerecord_episode"]:
++                            dataset.save_episode()
++                            logging.warning("Saved episode %s after reset timed out. Stopping recording.", episode_index)
++                        raise
+ 
+                 if events["rerecord_episode"]:
+                     log_say("Re-record episode", cfg.play_sounds)

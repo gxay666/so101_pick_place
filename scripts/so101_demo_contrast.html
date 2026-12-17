@@ -1,0 +1,38 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SO-101 · ACT 与抓取示范</title>
+<style>
+body{margin:auto;padding:24px;max-width:1120px;background:#f3f6f8;color:#173044;font:15px/1.6 system-ui;font-variant-numeric:tabular-nums}
+header{color:#437080;letter-spacing:2px;font-size:12px}h1{margin:4px 0;font-size:26px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,325px),1fr));gap:14px}
+section,nav{background:white;border:1px solid #dae5e9;border-radius:14px;padding:16px}
+nav{margin:15px 0}input{width:100%;accent-color:#086489}select{padding:6px;border:1px solid #aec3ce;border-radius:6px;color:inherit}
+svg{display:block;width:100%;font-size:10px;fill:#597281}b{font-size:17px}small{color:#536976}
+span{margin-right:12px;white-space:nowrap}
+</style>
+<header>SO-101　/　ACT 011250　/　30 Hz</header>
+<h1>实时预测与遥操作抓取示范</h1>
+<div>160 帧静止观测的原始预测中位数 · 各自减去起点实测值 · 没有执行预测动作</div>
+<nav><select id="mode"><option value="">从录像起点比较 · 50 条示范</option><option value="_aligned">按肘部目标起动对齐 · 49 条示范</option></select>　<strong id="stamp"></strong>
+<input id="step" type="range" min="0" max="99" value="0" aria-label="预测步">
+<span style="color:#c44916">━ ACT 预测</span><span style="color:#086489">━ 示范目标</span><span style="color:#7897a6">▰ 目标第 10–90 百分位</span><span style="color:#65736d">┄ 示范实测</span>
+</nav><main id="plots"></main>
+<p><small>对齐依据为肘部目标首次连续 3 步比起点低至少 2°，取这 3 步的第一步。其中 1 条示范在前 100 步未达到条件。对齐后仅显示共同覆盖的 84 步。关节单位为度，夹爪为 0–100 开度的变化量。预测时序来自同一个动作块，无法代表执行后的反馈。</small></p>
+<script>
+const data=__DATA__, el=id=>document.getElementById(id), mode=el('mode'), slider=el('step');
+function draw(){
+const m=mode.value, a=data['live'+m][1], [lo,d,hi]=data['demos'+m], r=data['demo_actual'+m][1],n=a.length;
+slider.max=n-1;const k=Math.min(+slider.value,n-1);
+el('stamp').textContent='第 '+k+' 步　'+(k/30).toFixed(2)+' 秒';
+el('plots').innerHTML=['肩部旋转','肩部抬升','肘部屈伸','腕部俯仰','腕部旋转','夹爪开度'].map((name,j)=>{
+const series=[a,d,lo,hi,r].map(v=>v.slice(0,n).map(row=>row[j])),values=series.flat(),l=Math.min(0,...values),h=Math.max(0,...values),x=i=>40+254*i/(n-1),y=v=>149-132*(v-l)/(h-l||1);
+const pts=v=>v.map((z,i)=>x(i)+','+y(z)),colors=['#c44916','#086489','#65736d'];
+return '<section><b>'+name+(j<5?'　°':'　点')+'</b><svg viewBox="0 0 310 172">'+
+[l,(l+h)/2,h].map(v=>'<path d="M40 '+y(v)+'h254" stroke="#e0e7eb"/><text x="1" y="'+(y(v)+3)+'">'+v.toFixed(1)+'</text>').join('')+
+'<polygon fill="#daeaf4" points="'+pts(series[2]).concat(pts(series[3]).reverse()).join(' ')+'"/>'+
+[0,1,4].map((q,i)=>'<polyline fill="none" stroke="'+colors[i]+'" stroke-width="1.8" stroke-dasharray="'+(i===2?'4 3':'none')+'" points="'+pts(series[q]).join(' ')+'"/>').join('')+
+'<path stroke="#192d3e" d="M'+x(k)+' 10V152"/><text x="38" y="166">0 s</text><text x="263" y="166">'+((n-1)/30).toFixed(2)+' s</text></svg>'+
+[0,1,4].map((q,i)=>'<span style="color:'+colors[i]+'">'+['预测','目标','实测'][i]+' '+series[q][k].toFixed(2)+'</span>').join('')+'</section>'
+}).join('')
+}
+mode.onchange=slider.oninput=draw;draw()
+</script></html>
